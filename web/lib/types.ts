@@ -244,6 +244,55 @@ export interface Me {
   open: boolean;
   session_id: string | null;
   public_url: string;
+  /** клиенту с подключённой оплатой — сколько платить */
+  billing: BillingSummary | null;
+}
+
+/** Суммы — в рублях; месяцы — «ГГГГ-ММ», даты — «ГГГГ-ММ-ДД». */
+export interface BillingSummary {
+  price: number;
+  due: number;
+  due_date: string | null;
+  overdue: number;
+  credit: number;
+}
+
+export type MonthStatus = "paid" | "due" | "overdue" | "free";
+
+export interface BillingMonth {
+  month: string;
+  charged: number;
+  paid: number;
+  status: MonthStatus;
+  due: string;
+}
+
+export interface Payment {
+  id: number;
+  date: string;
+  amount: number;
+  note: string;
+}
+
+export interface Statement extends BillingSummary {
+  enabled: boolean;
+  start: string;
+  due_day: number;
+  details: string;
+  prices: { month: string; amount: number }[];
+  charged: number;
+  paid: number;
+  paid_until: string | null;
+  next: { month: string; amount: number; due: string };
+  months: BillingMonth[];
+  payments: Payment[];
+  today: string;
+}
+
+export interface BillingView {
+  user: { id: number; name: string; username: string };
+  /** null — оплата ещё не настроена */
+  statement: Statement | null;
 }
 
 export interface AuthInfo {
@@ -264,6 +313,8 @@ export interface User {
   last_seen: number | null;
   sessions: number;
   widgets: number;
+  /** клиенту — оплата, если подключена */
+  billing: BillingSummary | null;
 }
 
 export interface Invite {

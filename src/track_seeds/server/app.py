@@ -66,6 +66,7 @@ from .auth import (
     Principal,
     qr_svg,
 )
+from .billing import Billing, BillingError
 from .store import Crusher
 from .workers import Supervisor, sample_zone_ids
 
@@ -235,6 +236,29 @@ class UserPatch(BaseModel):
     name: str | None = Field(None, max_length=80)
 
 
+class ClientIn(BaseModel):
+    """Клиент, заведённый разработчиком: логин известен сразу, пароль клиент задаст по ссылке."""
+
+    name: str = Field(max_length=80)
+    username: str = Field(max_length=60)
+    hours: float = 168
+
+
+class BillingIn(BaseModel):
+    start: str = Field(max_length=7)  # первый оплачиваемый месяц, ГГГГ-ММ
+    due_day: int = 10
+    details: str = Field("", max_length=2000)
+    enabled: bool = True
+    price: float | None = None  # новая цена в месяц, ₽
+    price_from: str | None = Field(None, max_length=7)  # с какого месяца она действует
+
+
+class PaymentIn(BaseModel):
+    date: date
+    amount: float
+    note: str = Field("", max_length=200)
+
+
 # --- защита до любого обработчика ---
 
 type Network = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -366,8 +390,10 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
             if manage:
                 await asyncio.to_thread(sup.stop)  # дослать события из очереди, договорить фразу
 
+    billing = Billing(accounts.path)
     app = FastAPI(title="track-seeds", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.accounts = accounts
+    app.state.billing = billing
     store = sup.store
     data_dir = sup.data_dir
     public = APIRouter()
@@ -378,6 +404,10 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
     @app.exception_handler(AuthError)
     async def auth_error(_: Request, e: AuthError) -> JSONResponse:
         return JSONResponse({"detail": str(e), "code": e.code}, status_code=e.status)
+
+    @app.exception_handler(BillingError)
+    async def billing_error(_: Request, e: BillingError) -> JSONResponse:
+        return JSONResponse({"detail": str(e)}, status_code=422)
 
     # --- кто пришёл ---
 
@@ -433,7 +463,8 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
         user = accounts.user(who.user_id) if who.user_id is not None else None
         return {"role": who.role, "user_id": who.user_id, "username": who.username,
                 "name": (user or {}).get("name") or who.name or "Этот компьютер", "totp": bool(user and user["totp"]),
-                "open": who.user_id is None, "session_id": who.session_id, "public_url": public_url}
+                "open": who.user_id is None, "session_id": who.session_id, "public_url": public_url,
+                "billing": billing.summary(who.user_id) if who.user_id is not None and not who.admin else None}
 
     def signed_in(request: Request, user: dict, session_id: str, refresh: str | None) -> JSONResponse:
         who = Principal(role=user["role"], user_id=user["id"], session_id=session_id, username=user["username"],
@@ -498,8 +529,11 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
         if invite is None:
             accounts.throttle.fail(ip)
             raise AuthError("Ссылка недействительна: срок истёк или по ней уже зарегистрировались", 410)
-        return {"note": invite["note"], "expires": invite["expires"], "reset": invite["user_id"] is not None,
-                "username": invite["for_user"]}
+        user = accounts.user(invite["user_id"]) if invite["user_id"] is not None else None
+        return {"note": invite["note"], "expires": invite["expires"], "reset": user is not None,
+                "username": invite["for_user"],
+                # аккаунт завёл разработчик, клиент ещё ни разу не входил — «придумайте пароль», а не «новый»
+                "first": user is not None and user["last_seen"] is None and user["role"] == "client"}
 
     @public.post("/api/auth/register")
     async def register(body: RegisterIn, request: Request) -> Response:
@@ -592,7 +626,16 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
 
     @admin_api.get("/api/admin/users")
     def users() -> list[dict]:
-        return accounts.users()
+        return [u | {"billing": billing.summary(u["id"]) if u["role"] == "client" else None} for u in accounts.users()]
+
+    @admin_api.post("/api/admin/users")
+    def create_client(body: ClientIn, request: Request, who: Principal = Depends(admin)) -> dict:
+        """Клиент с логином сразу (чтобы до его регистрации настроить оплату) и ссылка, по которой он задаст пароль."""
+        user = accounts.create_user(body.username, body.name, secrets.token_urlsafe(32), "client")
+        code, _ = accounts.create_invite(body.name or user["username"], body.hours, user["id"])
+        accounts.record("create", True, user["id"], user["username"], *client_info(request),
+                        f"разработчик {who.username or 'с этого компьютера'}")
+        return {"user": user, "code": code}
 
     @admin_api.patch("/api/admin/users/{user_id}")
     def update_user(user_id: int, body: UserPatch, request: Request, who: Principal = Depends(admin)) -> dict:
@@ -642,6 +685,50 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
     @admin_api.get("/api/admin/log")
     def auth_log(limit: int = 100) -> list[dict]:
         return accounts.journal(limit)
+
+    # --- оплата ---
+
+    def client_or_404(user_id: int) -> dict:
+        user = accounts.user(user_id)
+        if user is None or user["role"] != "client":
+            raise HTTPException(404, "Клиент не найден")
+        return user
+
+    def billing_out(user: dict) -> dict[str, Any]:
+        return {"user": {k: user[k] for k in ("id", "name", "username")}, "statement": billing.statement(user["id"])}
+
+    @viewer_api.get("/api/billing")
+    def my_billing(who: Principal = Depends(account)) -> dict[str, Any]:
+        """Своя выписка: сколько начислено, оплачено и сколько платить."""
+        user = accounts.user(who.user_id)  # type: ignore[arg-type]
+        out = billing_out(user) if user else None
+        if who.admin or out is None or out["statement"] is None or not out["statement"]["enabled"]:
+            raise HTTPException(404, "Оплата не подключена")
+        return out
+
+    @admin_api.get("/api/admin/billing/{user_id}")
+    def client_billing(user_id: int) -> dict[str, Any]:
+        return billing_out(client_or_404(user_id))
+
+    @admin_api.put("/api/admin/billing/{user_id}")
+    def configure_billing(user_id: int, body: BillingIn) -> dict[str, Any]:
+        user = client_or_404(user_id)
+        billing.configure(user_id, start=body.start, due_day=body.due_day, details=body.details,
+                          enabled=body.enabled, price=body.price, price_from=body.price_from)
+        return billing_out(user)
+
+    @admin_api.post("/api/admin/billing/{user_id}/payments")
+    def add_payment(user_id: int, body: PaymentIn, who: Principal = Depends(admin)) -> dict[str, Any]:
+        user = client_or_404(user_id)
+        billing.add_payment(user_id, body.date, body.amount, body.note, who.username)
+        return billing_out(user)
+
+    @admin_api.delete("/api/admin/billing/{user_id}/payments/{payment_id}")
+    def remove_payment(user_id: int, payment_id: int) -> dict[str, Any]:
+        user = client_or_404(user_id)
+        if not billing.remove_payment(user_id, payment_id):
+            raise HTTPException(404, "Оплата не найдена")
+        return billing_out(user)
 
     # --- мельницы: общее ---
 

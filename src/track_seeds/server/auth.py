@@ -324,7 +324,12 @@ class AccountStore:
 
     def _write(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
-            cursor = self._db.execute(sql, params)
+            try:
+                cursor = self._db.execute(sql, params)
+            except sqlite3.Error:
+                # иначе начатая транзакция (например, логин занят) держит базу — оплата пишет в неё же
+                self._db.rollback()
+                raise
             self._db.commit()
             return cursor
 

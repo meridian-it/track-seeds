@@ -1,6 +1,7 @@
 "use client";
 
-import { Ban, CircleCheck, CircleX, Copy, History, KeyRound, LogOut, MoreHorizontal, Share2, Trash2, UserCheck, UserPlus } from "lucide-react";
+import { Ban, CircleCheck, CircleX, Copy, History, KeyRound, LogOut, MoreHorizontal, Share2, Trash2, UserCheck, UserPlus, Wallet } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AdminOnly, useApp } from "@/components/app-shell";
 import { Segmented, type SegmentOption } from "@/components/segmented";
@@ -19,14 +20,14 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import { copyText, deviceName } from "@/lib/clipboard";
-import { dateTime, duration } from "@/lib/format";
+import { dateTime, duration, rub } from "@/lib/format";
 import type { AuthLogRow, Invite, User } from "@/lib/types";
 import { useAction } from "@/lib/use-action";
 import { cn } from "@/lib/utils";
@@ -42,6 +43,7 @@ const ACTIONS: Record<string, string> = {
   login: "вход",
   refresh: "обновление сессии",
   register: "регистрация по ссылке",
+  create: "аккаунт заведён разработчиком",
   reset: "новый пароль по ссылке",
   setup: "разработчик заведён",
   bootstrap: "пароль из .env",
@@ -162,6 +164,12 @@ function UserRow({ user: u, me, now, onChanged, onResetLink }: { user: User; me:
         </ItemTitle>
         <ItemDescription className="truncate">
           {u.disabled ? "доступ отключён" : u.role === "admin" ? `${u.username} · разработчик` : online ? "сейчас на сайте" : u.last_seen ? `был(а) ${dateTime(u.last_seen)}` : "ещё не заходил(а)"}
+          {u.billing && (
+            <span className={cn(u.billing.overdue ? "text-red-600" : u.billing.due ? "text-amber-600" : "text-emerald-700 dark:text-emerald-400")}>
+              {" · "}
+              {u.billing.due ? `к оплате ${rub(u.billing.due)}` : "оплачено"}
+            </span>
+          )}
         </ItemDescription>
       </ItemContent>
       {!me && (
@@ -169,6 +177,11 @@ function UserRow({ user: u, me, now, onChanged, onResetLink }: { user: User; me:
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Действия" disabled={busy !== null} />}>{busy ? <Spinner /> : <MoreHorizontal />}</DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {u.role === "client" && (
+              <DropdownMenuItem render={<Link href={`/billing/?user=${u.id}`} />}>
+                <Wallet /> Оплата
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={toggle}>
               {u.disabled ? <UserCheck /> : <Ban />} {u.disabled ? "Вернуть доступ" : "Отключить доступ"}
             </DropdownMenuItem>
@@ -190,7 +203,9 @@ function UserRow({ user: u, me, now, onChanged, onResetLink }: { user: User; me:
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Удалить {u.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Доступ пропадёт сразу. Вернуть — только новой ссылкой.</AlertDialogDescription>
+            <AlertDialogDescription>
+              Доступ пропадёт сразу. Вернуть — только новой ссылкой.{u.billing ? " История оплат тоже удалится — чтобы её сохранить, лучше отключить доступ." : ""}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Отмена</AlertDialogCancel>
@@ -224,13 +239,18 @@ function WaitingRow({ invite, now, onChanged }: { invite: Invite; now: number; o
 
 function InviteDialog({ open, onClose, base, onCreated }: { open: boolean; onClose: () => void; base: string; onCreated: (code: string) => void }) {
   const [note, setNote] = useState("");
+  const [login, setLogin] = useState("");
   const [hours, setHours] = useState(24);
   const { busy, run } = useAction();
   const local = /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(base);
   const create = () =>
     run("invite", async () => {
-      const { code } = await api.post<{ code: string }>("/admin/invites", { note, hours });
+      // с логином — аккаунт сразу (оплату можно настроить до регистрации), по ссылке клиент задаст пароль
+      const { code } = login.trim()
+        ? await api.post<{ code: string }>("/admin/users", { name: note, username: login.trim(), hours })
+        : await api.post<{ code: string }>("/admin/invites", { note, hours });
       setNote("");
+      setLogin("");
       onCreated(code);
     });
   return (
@@ -245,11 +265,16 @@ function InviteDialog({ open, onClose, base, onCreated }: { open: boolean; onClo
           <Input autoFocus placeholder="Иван, мастер смены" maxLength={120} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <Field>
+          <FieldLabel>Логин</FieldLabel>
+          <Input placeholder="необязательно" autoCapitalize="none" maxLength={40} value={login} onChange={(e) => setLogin(e.target.value)} />
+          <FieldDescription>Указали — аккаунт появится сразу, и ему можно настроить оплату; по ссылке клиент только задаст пароль. Пусто — логин выберет сам.</FieldDescription>
+        </Field>
+        <Field>
           <FieldLabel>Ссылка действует</FieldLabel>
           <Segmented label="Ссылка действует" value={String(hours)} onChange={(v) => setHours(Number(v))} options={HOURS} className="w-full" itemClassName="flex-1" />
         </Field>
         {local && <p className="text-xs text-muted-foreground">Ссылка откроется только в сети завода: сайт не открыт в интернет (WEB_PUBLIC_URL, см. README).</p>}
-        <Button disabled={busy === "invite"} onClick={create}>
+        <Button disabled={busy === "invite" || (login.trim() !== "" && !note.trim())} onClick={create}>
           {busy === "invite" ? <Spinner /> : null} Создать ссылку
         </Button>
       </DialogContent>

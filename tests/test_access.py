@@ -271,7 +271,7 @@ def test_password_change_and_reset_link(site):
     guest = browser(app, OUTSIDE)
     assert guest.get("/api/auth/invite", params={"code": code}).json() == {
         "note": "новый пароль", "expires": pytest.approx(time.time() + 3600, abs=5), "reset": True,
-        "username": "ivan"}
+        "username": "ivan", "first": False}  # уже входил — «новый пароль», а не «придумайте пароль»
     register(guest, code, username="", password="After-reset-2")
     login(browser(app, OUTSIDE), "ivan", "After-reset-2")
 
