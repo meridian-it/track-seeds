@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, BellRing, CircleCheck, Factory, History, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Siren, UserRound, UsersRound, Volume2, VolumeX, Wheat } from "lucide-react";
+import { BarChart3, BellRing, CircleCheck, Factory, History, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Siren, UserRound, UsersRound, Volume2, VolumeX, Wallet, Wheat } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { createContext, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
@@ -16,6 +16,7 @@ import {
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
@@ -25,7 +26,7 @@ import {
 import { toast, Toaster } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, CSRF, PUBLIC_PAGES, toLogin, usePoll } from "@/lib/api";
-import { duration } from "@/lib/format";
+import { duration, rub } from "@/lib/format";
 import type { EventRow, Me, Meta, Overview } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { crusherState } from "./crusher-status";
@@ -80,13 +81,17 @@ function useSidebarOpen(): [boolean, (open: boolean) => void] {
   return [open, set];
 }
 
+/** Страницы для печати (выписка): без меню и опроса мельниц, но только для вошедших. */
+const PRINT_PAGES = ["/billing/statement"];
+
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const isPublic = PUBLIC_PAGES.some((p) => pathname.startsWith(p));
+  const isPrint = PRINT_PAGES.some((p) => pathname.startsWith(p));
   return (
     <TooltipProvider>
       <Toaster>
-        {isPublic ? <PublicShell>{children}</PublicShell> : <SignedIn>{children}</SignedIn>}
+        {isPublic ? <PublicShell>{children}</PublicShell> : <SignedIn bare={isPrint}>{children}</SignedIn>}
         <PwaRegister />
       </Toaster>
     </TooltipProvider>
@@ -112,7 +117,7 @@ function PublicShell({ children }: { children: ReactNode }) {
 }
 
 /** Кто вошёл — до того, как что-то показывать; не вошёл — на страницу входа. */
-function SignedIn({ children }: { children: ReactNode }) {
+function SignedIn({ children, bare }: { children: ReactNode; bare: boolean }) {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -129,6 +134,12 @@ function SignedIn({ children }: { children: ReactNode }) {
       <div className="flex min-h-svh items-center justify-center p-6 text-sm text-muted-foreground">
         {error ? `Нет связи с сервером: ${error}` : <Skeleton className="h-64 w-full max-w-3xl rounded-xl" />}
       </div>
+    );
+  if (bare)
+    return (
+      <AppContext.Provider value={{ overview: null, overviewError: null, reloadOverview: async () => {}, meta: null, me, isAdmin: me.role === "admin" }}>
+        <main className="min-h-svh bg-background">{children}</main>
+      </AppContext.Provider>
     );
   return <Shell me={me}>{children}</Shell>;
 }
@@ -171,6 +182,23 @@ export function AdminOnly({ children }: { children: ReactNode }) {
         К мельницам
       </Link>
     </div>
+  );
+}
+
+/** «Оплата» у клиента: долг — сумма на пункте меню (красная — просрочено). */
+function BillingMenu({ billing, active, onClick }: { billing: NonNullable<Me["billing"]>; active: boolean; onClick: () => void }) {
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton tooltip={billing.due ? `Оплата: ${rub(billing.due)}` : "Оплата"} isActive={active} onClick={onClick} render={<Link href="/billing" />}>
+          <Wallet />
+          <span>Оплата</span>
+        </SidebarMenuButton>
+        {billing.due > 0 && (
+          <SidebarMenuBadge className={cn("rounded-full px-1.5", billing.overdue ? "bg-red-600 text-white" : "bg-amber-500 text-white")}>{rub(billing.due)}</SidebarMenuBadge>
+        )}
+      </SidebarMenuItem>
+    </SidebarMenu>
   );
 }
 
@@ -223,7 +251,10 @@ function AppSidebar() {
         </SidebarGroup>
         <SidebarGroup>
           <SidebarGroupLabel>Работа</SidebarGroupLabel>
-          <SidebarGroupContent>{menu(NAV)}</SidebarGroupContent>
+          <SidebarGroupContent>
+            {menu(NAV)}
+            {me?.billing && <BillingMenu billing={me.billing} active={pathname.startsWith("/billing")} onClick={close} />}
+          </SidebarGroupContent>
         </SidebarGroup>
         {isAdmin && (
           <SidebarGroup>

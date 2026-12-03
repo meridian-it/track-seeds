@@ -93,3 +93,23 @@ export function hoursMinutes(seconds: number): string {
 export function hhmm(ts: number): string {
   return new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 }
+
+const RUB = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+/** 5000 → «5 000 ₽», 4999.5 → «4 999,5 ₽». */
+export function rub(amount: number): string {
+  return RUB.format(amount);
+}
+
+/** «2026-12» → «декабрь 2026» (capital — «Декабрь 2026»). */
+export function monthName(month: string, capital = false): string {
+  const [y, m] = month.split("-").map(Number);
+  const text = new Date(y, m - 1, 1).toLocaleDateString("ru-RU", { month: "long", year: "numeric" }).replace(/\s*г\.$/, "");
+  return capital ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/** «2026-12-10» → «10 декабря»; с годом — «10 декабря 2026». */
+export function dayMonth(day: string, year = false): string {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("ru-RU", { day: "numeric", month: "long", ...(year ? { year: "numeric" } : {}) }).replace(/\s*г\.$/, "");
+}

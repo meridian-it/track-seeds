@@ -18,6 +18,8 @@ interface InviteInfo {
   expires: number;
   reset: boolean;
   username: string | null;
+  /** аккаунт завёл разработчик, клиент ещё не входил: только придумать пароль */
+  first?: boolean;
 }
 
 export default function RegisterPage() {
@@ -92,9 +94,18 @@ function RegisterForm() {
     <Card className="w-full max-w-sm">
       <form onSubmit={submit}>
         <CardHeader>
-          <CardTitle className="text-xl">{invite.reset ? "Новый пароль" : "Регистрация"}</CardTitle>
+          <CardTitle className="text-xl">{invite.first ? "Добро пожаловать" : invite.reset ? "Новый пароль" : "Регистрация"}</CardTitle>
           <CardDescription>
-            {invite.reset ? `Для входа ${invite.username}.` : "Просмотр мельниц в реальном времени и отчёты о работе."} Ссылка одноразовая, действует до {until}.
+            {invite.first ? (
+              <>
+                Мельницы в реальном времени, отчёты и оплата. Ваш логин — <span className="font-semibold text-foreground">{invite.username}</span>, придумайте пароль.
+              </>
+            ) : invite.reset ? (
+              `Для входа ${invite.username}.`
+            ) : (
+              "Просмотр мельниц в реальном времени и отчёты о работе."
+            )}{" "}
+            Ссылка одноразовая, действует до {until}.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4 pt-4">
