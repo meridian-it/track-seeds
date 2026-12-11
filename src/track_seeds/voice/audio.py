@@ -87,3 +87,12 @@ def chime(rate: int) -> np.ndarray:
         tone = np.sin(2 * np.pi * freq * t) * np.minimum(1, np.minimum(t, t[-1] - t) / 0.02)
         parts += [0.6 * tone, np.zeros(int(0.06 * rate))]
     return np.concatenate(parts + [np.zeros(int(0.25 * rate))]).astype(np.float32)
+
+
+def alarm(rate: int) -> np.ndarray:
+    """Гудок «нет зерна»: три коротких громких сигнала. С обертонами — слышно и на маленьком динамике."""
+    t = np.arange(int(0.4 * rate)) / rate
+    envelope = np.minimum(1, np.minimum(t, t[-1] - t) / 0.01)
+    tone = sum(np.sin(2 * np.pi * 950 * k * t) / k for k in (1, 3, 5)) * envelope
+    gap = np.zeros(int(0.15 * rate))
+    return np.concatenate([tone, gap, tone, gap, tone, np.zeros(int(0.3 * rate))]).astype(np.float32)

@@ -31,6 +31,7 @@ set_env() {
 }
 set_env WEB_HOST 0.0.0.0
 set_env HOST_UID "$(id -u)"
+set_env AUDIO_GID "$(getent group audio | cut -d: -f3)"  # динамик у сервера (/dev/snd)
 if ! grep -q '^WEB_PASSWORD=.' .env; then
     password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))' 2>/dev/null || openssl rand -base64 9)
     set_env WEB_PASSWORD "$password"

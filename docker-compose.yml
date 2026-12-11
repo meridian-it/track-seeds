@@ -23,12 +23,12 @@ services:
     # Особые права ядра сайту не нужны (не root, порт 8080): взлом процесса не даст больше, чем у пользователя app
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    # Физический динамик, подключённый к серверу (aplay). Номер группы audio на хосте:
-    # getent group audio | cut -d: -f3
-    # devices:
-    #   - /dev/snd:/dev/snd
-    # group_add:
-    #   - "${AUDIO_GID:-29}"
+    # Физический динамик, подключённый к серверу (aplay): гудок «нет зерна» и голос.
+    # Номер группы audio на хосте (deploy/setup.sh пишет его в .env): getent group audio | cut -d: -f3
+    devices:
+      - /dev/snd:/dev/snd
+    group_add:
+      - "${AUDIO_GID:-29}"
     stop_grace_period: 60s  # дослать уведомления и договорить фразу
     logging:
       driver: json-file

@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from track_seeds.config import SeedsConfig, SpeakerConfig, VoiceConfig
 from track_seeds.events import SeedsLevelChanged
 from track_seeds.voice import Announcer, HikvisionSpeaker, SpeakerError, compose, in_hours, phrase_for
+from track_seeds.voice.announcer import _Job
 from track_seeds.voice.audio import alaw_encode, read_wav, resample, ulaw_encode, wav_bytes
 
 
@@ -131,7 +132,7 @@ class FakeSynth:
 def test_announcer_plays_on_all_speakers_and_reports(monkeypatch):
     speakers = {"a": FakeSpeaker("Комната отдыха"), "b": FakeSpeaker("Цех", error="нет связи")}
     synth = FakeSynth()
-    rules = SeedsConfig(say_times=2)
+    rules = SeedsConfig(say_times=2, beep_every_s=0)
     results = []
     announcer = Announcer(lambda: synth, lambda: VoiceConfig(), lambda cid: (rules, list(speakers.values())),
                           on_result=lambda *r: results.append(r))
@@ -450,3 +451,35 @@ def test_vosk_speaks_and_unloads_when_idle(monkeypatch):
     assert not voice.loaded
     with pytest.raises(ValueError):
         voice.synthesize("hello 🙂", "female_0", 1.0)
+
+
+def test_beep_repeats_while_empty_and_stops_when_mill_stops():
+    rules = SeedsConfig(beep_every_s=30, say_empty="")
+    speaker = FakeSpeaker("Сервер")
+    announcer = Announcer(FakeSynth, VoiceConfig, lambda cid: (rules, [speaker]))
+
+    def beeps():
+        jobs = []
+        while not announcer._queue.empty():
+            jobs.append(announcer._queue.get_nowait())
+        return [j for j in jobs if j.text == ""]
+
+    announcer.handle(seeds_event("empty"))
+    assert len(beeps()) == 1  # сразу
+    now = time.monotonic()
+    announcer.beep_due(now + 10)
+    assert beeps() == []
+    announcer.beep_due(now + 31)
+    assert len(beeps()) == 1  # через beep_every_s — снова
+    announcer.handle(seeds_event("empty", "empty", reminder=1))
+    assert beeps() == []  # напоминание не сбивает ритм
+    announcer.handle(seeds_event("stopped", "empty", quiet=True))
+    announcer.beep_due(now + 1000)
+    assert beeps() == []  # мельница встала — тихо
+
+
+def test_beep_sound_plays_without_synthesis():
+    synth, speaker = FakeSynth(), FakeSpeaker("Сервер")
+    announcer = Announcer(lambda: synth, VoiceConfig, lambda cid: (SeedsConfig(), [speaker]))
+    assert announcer._play(_Job("", (speaker,), 1, None)) == {"Сервер": None}
+    assert synth.texts == [] and len(speaker.played) == 1
