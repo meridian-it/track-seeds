@@ -244,6 +244,8 @@ class SeedsConfig(BaseModel):
     say_stopped: str = ""
     say_reminders: bool = True
     say_times: int = Field(2, ge=1, le=5)
+    # гудок на динамиках, пока пусто и мельница крутится (на стоящей — «stopped», гудок замолкает)
+    beep_every_s: float = Field(30, ge=0)  # 0 — без гудка
     voice_hours: str = ""  # «08:00-20:00»; пусто — всегда
 
     zones: list[SeedZone] = []

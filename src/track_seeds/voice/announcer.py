@@ -3,6 +3,7 @@
 import logging
 import queue
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,7 +13,7 @@ import numpy as np
 from ..bus import EventBus
 from ..config import SeedsConfig, VoiceConfig, parse_hours
 from ..events import Event, SeedsLevelChanged
-from .audio import chime, normalize, resample
+from .audio import alarm, chime, normalize, resample
 from .speakers import Speaker, SpeakerError
 from .tts import Synthesizer
 
@@ -65,7 +66,7 @@ def compose(speech: np.ndarray, rate: int, voice: VoiceConfig, times: int) -> tu
 
 @dataclass(frozen=True)
 class _Job:
-    text: str
+    text: str  # пусто — гудок «нет зерна»
     speakers: tuple[Speaker, ...]
     times: int
     event_id: str | None
@@ -88,6 +89,11 @@ class Announcer:
         self._on_result = on_result
         self._queue: queue.Queue[_Job | None] = queue.Queue(maxsize=50)
         self._thread: threading.Thread | None = None
+        # гудок: id камеры → когда гудеть снова; держится, пока уровень «empty»
+        self._beeps: dict[str, float] = {}
+        self._beeps_lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._siren: threading.Thread | None = None
 
     def attach(self, bus: EventBus) -> None:
         bus.subscribe(SeedsLevelChanged, self.handle)
@@ -99,8 +105,15 @@ class Announcer:
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="announcer", daemon=True)
         self._thread.start()
+        self._stopping.clear()
+        self._siren = threading.Thread(target=self._siren_loop, name="siren", daemon=True)
+        self._siren.start()
 
     def stop(self, timeout: float = 5) -> None:
+        self._stopping.set()
+        if self._siren is not None:
+            self._siren.join(timeout)
+            self._siren = None
         if self._thread is not None:
             self._queue.put(None)
             self._thread.join(timeout)
@@ -108,9 +121,13 @@ class Announcer:
 
     def handle(self, event: SeedsLevelChanged) -> None:
         targets = self._targets(event.camera_id)
-        if targets is None or event.quiet:
+        if targets is None:
             return
         rules, speakers = targets
+        if not event.test:
+            self._track_beep(event)  # и по «тихим» событиям: остановка без уведомления тоже глушит гудок
+        if event.quiet:
+            return
         text = phrase_for(event, rules)
         if not speakers or not text:
             return
@@ -121,6 +138,47 @@ class Announcer:
             self._queue.put_nowait(_Job(text, tuple(speakers), rules.say_times, event.id))
         except queue.Full:
             log.error("Очередь голосовых оповещений переполнена — «%s» пропущено", text)
+
+    def _track_beep(self, event: SeedsLevelChanged) -> None:
+        """Пусто (а мельница крутится — иначе уровень «stopped») — гудок сразу и потом каждые beep_every_s."""
+        with self._beeps_lock:
+            if event.level != "empty":
+                self._beeps.pop(event.camera_id, None)
+                return
+            if event.reminder or event.camera_id in self._beeps:
+                return
+            self._beeps[event.camera_id] = time.monotonic()  # первый — сразу, перед фразой
+        self.beep_due()
+
+    def beep_due(self, now: float | None = None) -> None:
+        """Поставить в очередь гудки, которым пора (поток siren зовёт раз в секунду)."""
+        now = time.monotonic() if now is None else now
+        with self._beeps_lock:
+            due = [cid for cid, at in self._beeps.items() if at <= now]
+        for camera_id in due:
+            targets = self._targets(camera_id)
+            every = targets[0].beep_every_s if targets else 0
+            with self._beeps_lock:
+                if camera_id not in self._beeps:
+                    continue  # успели досыпать
+                if not every:
+                    self._beeps.pop(camera_id)  # гудок выключили / мельницу убрали
+                    continue
+                self._beeps[camera_id] = now + every
+            rules, speakers = targets  # type: ignore[misc]
+            if not speakers or not in_hours(rules.voice_hours):
+                continue
+            try:
+                self._queue.put_nowait(_Job("", tuple(speakers), 1, None))
+            except queue.Full:
+                log.error("Очередь голосовых оповещений переполнена — гудок пропущен")
+
+    def _siren_loop(self) -> None:
+        while not self._stopping.wait(1):
+            try:
+                self.beep_due()
+            except Exception:
+                log.exception("Гудок")
 
     def say(self, text: str, speakers: Sequence[Speaker], times: int = 1) -> dict[str, str | None]:
         """Сказать сразу (кнопка «Проверить»): имя динамика → None при успехе или текст ошибки."""
@@ -136,8 +194,11 @@ class Announcer:
     def _play(self, job: _Job) -> dict[str, str | None]:
         results: dict[str, str | None] = {}
         try:
-            speech, rate = self._synthesizer().synthesize(job.text)
-            audio, audio_rate = compose(speech, rate, self._voice(), job.times)
+            if not job.text:
+                audio, audio_rate = normalize(alarm(_RATE), self._voice().volume), _RATE
+            else:
+                speech, rate = self._synthesizer().synthesize(job.text)
+                audio, audio_rate = compose(speech, rate, self._voice(), job.times)
         except Exception as e:
             log.error("Синтез речи «%s» не удался: %s", job.text, e)
             for speaker in job.speakers:
@@ -167,6 +228,6 @@ class Announcer:
         if error:
             log.error("Динамик «%s»: %s", speaker.name, error)
         else:
-            log.info("Динамик «%s»: сказано «%s»", speaker.name, job.text)
+            log.info("Динамик «%s»: %s", speaker.name, f"сказано «{job.text}»" if job.text else "гудок")
         if self._on_result and job.event_id:
             self._on_result(job.event_id, f"динамик «{speaker.name}»", error is None, error)

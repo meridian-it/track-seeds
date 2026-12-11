@@ -26,6 +26,13 @@ const PHRASES: [keyof SeedsConfig, string, string][] = [
   ["say_stopped", "Мельница остановилась", "Внимание! Мельница остановилась."],
 ];
 
+const BEEP: SegmentOption<string>[] = [
+  { value: "0", label: "Выкл" },
+  { value: "30", label: "30 с" },
+  { value: "60", label: "1 мин" },
+  { value: "120", label: "2 мин" },
+];
+
 const TIMES: SegmentOption<string>[] = [
   { value: "1", label: "1" },
   { value: "2", label: "2" },
@@ -132,6 +139,9 @@ export function AlertsForm({ crusher, meta, onSaved }: { crusher: Crusher; meta:
           <SettingsList className="mt-2 border-t pt-4">
             <SettingRow label="Сколько раз повторять фразу">
               <Segmented label="Сколько раз повторять" value={String(settings.say_times)} onChange={(v) => set({ say_times: Number(v) })} options={TIMES} />
+            </SettingRow>
+            <SettingRow label="Гудок, пока нет зерна" hint="Сразу, потом повторяется, пока мельница крутится без зерна">
+              <Segmented label="Гудок, пока нет зерна" value={String(settings.beep_every_s)} onChange={(v) => set({ beep_every_s: Number(v) })} options={BEEP} />
             </SettingRow>
             <SettingRow label="Часы голосовых оповещений" hint="Например 08:00-20:00; пусто — круглосуточно" htmlFor={hoursId}>
               <Input id={hoursId} value={settings.voice_hours} placeholder="круглосуточно" onChange={(e) => set({ voice_hours: e.target.value })} />
