@@ -483,3 +483,16 @@ def test_beep_sound_plays_without_synthesis():
     announcer = Announcer(lambda: synth, VoiceConfig, lambda cid: (SeedsConfig(), [speaker]))
     assert announcer._play(_Job("", (speaker,), 1, None)) == {"Сервер": None}
     assert synth.texts == [] and len(speaker.played) == 1
+
+
+def test_local_speaker_unmutes_card_once(monkeypatch):
+    from track_seeds.voice import speakers as mod
+    calls = []
+    monkeypatch.setattr(mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda cmd, **kw: calls.append(cmd) or mod.subprocess.CompletedProcess(cmd, 0, b"", b""))
+    speaker = mod.LocalSpeaker("Сервер", "plughw:CARD=PCH,DEV=0")
+    speaker.play(np.zeros(100, np.float32), 22050)
+    speaker.play(np.zeros(100, np.float32), 22050)
+    assert calls[0] == ["amixer", "-q", "-c", "PCH", "sset", "Master", "100%", "unmute"]
+    assert [c[0] for c in calls] == ["amixer", "aplay", "aplay"]

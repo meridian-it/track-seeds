@@ -70,6 +70,22 @@ class LocalSpeaker:
         self.name = name
         self._device = device.strip()
         self._lock = _endpoint_lock("local", self._device)
+        self._unmuted = False
+
+    def _unmute(self) -> None:
+        """Включить Master звуковой карты: после загрузки сервера он бывает на 0% и выключен (так было на
+        проде 13.12.2026), а сохранить микшер без root нельзя. Громкость задаётся в настройках голоса."""
+        if self._unmuted or not shutil.which("amixer"):
+            return
+        self._unmuted = True
+        card = re.search(r"CARD=([^,]+)|^(?:plug)?hw:(\d+)", self._device)
+        command = ["amixer", "-q", *(["-c", card[1] or card[2]] if card else []), "sset", "Master", "100%", "unmute"]
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=5)
+            if result.returncode:
+                log.warning("amixer: %s", result.stderr.decode(errors="replace").strip())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.warning("amixer: %s", e)
 
     def _command(self) -> list[str]:
         if self._device:
@@ -86,6 +102,7 @@ class LocalSpeaker:
 
     def play(self, samples: np.ndarray, rate: int) -> None:
         command = self._command()
+        self._unmute()
         fd, path = tempfile.mkstemp(suffix=".wav")
         try:
             with os.fdopen(fd, "wb") as f:
