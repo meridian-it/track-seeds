@@ -29,13 +29,17 @@ def to_pcm16(samples: np.ndarray) -> np.ndarray:
     return (np.clip(samples, -1, 1) * 32767).astype("<i2")
 
 
-def wav_bytes(samples: np.ndarray, rate: int) -> bytes:
+def wav_bytes(samples: np.ndarray, rate: int, channels: int = 1) -> bytes:
+    """WAV 16 бит; channels=2 — тот же звук в оба канала (моно через plughw ALSA уходит только в левый)."""
+    pcm = to_pcm16(samples)
+    if channels > 1:
+        pcm = np.repeat(pcm, channels)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
-        wav.setnchannels(1)
+        wav.setnchannels(channels)
         wav.setsampwidth(2)
         wav.setframerate(rate)
-        wav.writeframes(to_pcm16(samples).tobytes())
+        wav.writeframes(pcm.tobytes())
     return buf.getvalue()
 
 
@@ -56,6 +60,13 @@ def resample(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
 def normalize(samples: np.ndarray, peak: float = 0.9) -> np.ndarray:
     top = float(np.max(np.abs(samples))) if samples.size else 0.0
     return samples * (peak / top) if top > 0 else samples
+
+
+def loud(samples: np.ndarray, peak: float = 0.9, drive: float = 4.0) -> np.ndarray:
+    """Громче без перегруза: мягкое ограничение (tanh) поднимает тихие места речи к пику.
+    Нормировка только по пику оставляет речь тихой — у неё редкие пики и низкая средняя громкость."""
+    x = normalize(samples, 1.0)
+    return (np.tanh(drive * x) / np.tanh(drive) * peak).astype(np.float32)
 
 
 def ulaw_encode(samples: np.ndarray) -> bytes:
