@@ -169,7 +169,13 @@ class Billing:
         statement = self.statement(user_id, today)
         if statement is None or not statement["enabled"]:
             return None
-        return {key: statement[key] for key in ("price", "due", "due_date", "overdue", "credit")}
+        out = {key: statement[key] for key in ("price", "due", "due_date", "overdue", "credit")}
+        out["blocked"] = statement["overdue"] > 0  # просрочил — сайт, статистика и виджет закрыты до оплаты
+        return out
+
+    def blocked(self, user_id: int, today: date | None = None) -> bool:
+        summary = self.summary(user_id, today)
+        return bool(summary and summary["blocked"])
 
     def statement(self, user_id: int, today: date | None = None) -> dict | None:
         settings = self._settings(user_id)

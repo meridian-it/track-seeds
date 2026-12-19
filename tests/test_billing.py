@@ -136,3 +136,13 @@ def test_owner_account_with_billing_before_first_sign_in(site):  # noqa: F811 �
     assert admin.delete(f"/api/admin/billing/{uid}/payments/{payment_id}").json()["statement"]["paid"] == 0
     assert admin.delete(f"/api/admin/billing/{uid}/payments/{payment_id}").status_code == 404
     assert admin.get("/api/admin/billing/1").status_code == 404  # разработчику оплату не выставить
+
+
+
+def test_overdue_client_is_blocked_until_paid(ledger):
+    billing, uid, _ = ledger
+    billing.configure(uid, start="2026-11", due_day=10, price=5000)
+    assert not billing.blocked(uid, date(2026, 11, 10))
+    assert billing.blocked(uid, date(2026, 11, 11))
+    billing.add_payment(uid, date(2026, 11, 1), 5000)
+    assert not billing.blocked(uid, date(2026, 12, 10)) and billing.blocked(uid, date(2026, 12, 11))

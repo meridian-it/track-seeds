@@ -1217,8 +1217,22 @@ def create_app(sup: Supervisor, static_dir: Path | None = None, password: str | 
     # --- маршруты: без входа, для вошедших, для разработчика ---
 
     app.include_router(public)
-    app.include_router(viewer_api, dependencies=[Depends(viewer)])
-    app.include_router(widget_api, dependencies=[Depends(widget_or_viewer)])
+    # просрочена оплата — клиенту открыты только вход, аккаунт и «Оплата»
+    unpaid_open = ("/api/auth/", "/api/billing")
+
+    def paid(request: Request, who: Principal) -> None:
+        if (who.user_id is not None and not who.admin and not request.url.path.startswith(unpaid_open)
+                and billing.blocked(who.user_id)):
+            raise HTTPException(402, "Доступ приостановлен: оплата просрочена. Подробности — в разделе «Оплата»")
+
+    def paid_viewer(request: Request) -> None:
+        paid(request, viewer(request))
+
+    def paid_widget(request: Request) -> None:
+        paid(request, widget_or_viewer(request))
+
+    app.include_router(viewer_api, dependencies=[Depends(paid_viewer)])
+    app.include_router(widget_api, dependencies=[Depends(paid_widget)])
     app.include_router(admin_api, dependencies=[Depends(admin)])
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
