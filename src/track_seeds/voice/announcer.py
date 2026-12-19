@@ -13,7 +13,7 @@ import numpy as np
 from ..bus import EventBus
 from ..config import SeedsConfig, VoiceConfig, parse_hours
 from ..events import Event, SeedsLevelChanged
-from .audio import alarm, chime, normalize, resample
+from .audio import alarm, chime, loud, resample
 from .speakers import Speaker, SpeakerError
 from .tts import Synthesizer
 
@@ -61,7 +61,7 @@ def compose(speech: np.ndarray, rate: int, voice: VoiceConfig, times: int) -> tu
     parts: list[np.ndarray] = [chime(_RATE)] if voice.chime else []
     for i in range(times):
         parts += [speech] if i == 0 else [pause, speech]
-    return normalize(np.concatenate(parts), 0.9 * voice.volume), _RATE
+    return loud(np.concatenate(parts), 0.95 * voice.volume), _RATE
 
 
 @dataclass(frozen=True)
@@ -195,7 +195,7 @@ class Announcer:
         results: dict[str, str | None] = {}
         try:
             if not job.text:
-                audio, audio_rate = normalize(alarm(_RATE), self._voice().volume), _RATE
+                audio, audio_rate = loud(alarm(_RATE), 0.95 * self._voice().volume, drive=2.0), _RATE
             else:
                 speech, rate = self._synthesizer().synthesize(job.text)
                 audio, audio_rate = compose(speech, rate, self._voice(), job.times)
