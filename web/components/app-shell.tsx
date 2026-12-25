@@ -6,6 +6,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { createContext, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Sidebar,
   SidebarContent,
@@ -116,8 +117,26 @@ function PublicShell({ children }: { children: ReactNode }) {
   );
 }
 
+/** Оплата просрочена: вместо сайта — одна карточка со ссылкой на «Оплату». */
+function Blocked({ due }: { due: number }) {
+  return (
+    <div className="flex min-h-svh items-center justify-center p-6">
+      <Card className="w-full max-w-sm text-center">
+        <CardHeader>
+          <CardTitle className="text-xl">Доступ приостановлен</CardTitle>
+          <CardDescription className="text-base">Оплата просрочена: {rub(due)}. После оплаты доступ откроется.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button className="w-full" size="lg" render={<Link href="/billing" />}>Перейти к оплате</Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 /** Кто вошёл — до того, как что-то показывать; не вошёл — на страницу входа. */
 function SignedIn({ children, bare }: { children: ReactNode; bare: boolean }) {
+  const pathname = usePathname();
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -135,7 +154,9 @@ function SignedIn({ children, bare }: { children: ReactNode; bare: boolean }) {
         {error ? `Нет связи с сервером: ${error}` : <Skeleton className="h-64 w-full max-w-3xl rounded-xl" />}
       </div>
     );
-  if (bare)
+  const unpaidOpen = ["/billing", "/account"].some((p) => pathname.startsWith(p));
+  if (me.billing?.blocked && !unpaidOpen) return <Blocked due={me.billing.overdue} />;
+  if (bare || me.billing?.blocked)
     return (
       <AppContext.Provider value={{ overview: null, overviewError: null, reloadOverview: async () => {}, meta: null, me, isAdmin: me.role === "admin" }}>
         <main className="min-h-svh bg-background">{children}</main>

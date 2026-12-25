@@ -257,6 +257,8 @@ export interface BillingSummary {
   due_date: string | null;
   overdue: number;
   credit: number;
+  /** просрочил — всё, кроме «Оплаты» и аккаунта, закрыто */
+  blocked: boolean;
 }
 
 export type MonthStatus = "paid" | "due" | "overdue" | "free";
