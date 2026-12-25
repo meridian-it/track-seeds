@@ -1,6 +1,8 @@
+import io
 import re
 import threading
 import time
+import wave
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -105,7 +107,7 @@ def test_compose_repeats_with_chime_and_volume():
     once, rate = compose(speech, 22050, VoiceConfig(chime=False, pause_s=0), 1)
     twice, _ = compose(speech, 22050, VoiceConfig(chime=True, pause_s=1, volume=0.5), 2)
     assert once.size == 22050 and twice.size > 3 * 22050
-    assert np.max(np.abs(twice)) == pytest.approx(0.45, abs=0.01)
+    assert np.max(np.abs(twice)) == pytest.approx(0.475, abs=0.01)
 
 
 class FakeSpeaker:
@@ -495,4 +497,20 @@ def test_local_speaker_unmutes_card_once(monkeypatch):
     speaker.play(np.zeros(100, np.float32), 22050)
     speaker.play(np.zeros(100, np.float32), 22050)
     assert calls[0] == ["amixer", "-q", "-c", "PCH", "sset", "Master", "100%", "unmute"]
-    assert [c[0] for c in calls] == ["amixer", "aplay", "aplay"]
+    assert ["amixer", "-q", "-c", "PCH", "sset", "Auto-Mute Mode", "Disabled"] in calls
+    assert [c[0] for c in calls] == ["amixer"] * 5 + ["aplay", "aplay"]
+
+
+def test_wav_stereo_duplicates_mono():
+    with wave.open(io.BytesIO(wav_bytes(np.zeros(10, np.float32), 8000, channels=2))) as w:
+        assert w.getnchannels() == 2 and w.getnframes() == 10
+
+
+def test_loud_raises_quiet_speech_without_clipping():
+    from track_seeds.voice.audio import loud
+    t = np.arange(22050) / 22050
+    speech = (0.1 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    speech[100] = 1.0  # редкий пик, по которому раньше нормировалось
+    out = loud(speech, 0.95)
+    assert np.max(np.abs(out)) <= 0.95 + 1e-6
+    assert np.sqrt(np.mean(out ** 2)) > 3 * np.sqrt(np.mean((speech * 0.9) ** 2))
