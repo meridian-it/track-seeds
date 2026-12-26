@@ -13,13 +13,14 @@ import numpy as np
 from ..bus import EventBus
 from ..config import SeedsConfig, VoiceConfig, parse_hours
 from ..events import Event, SeedsLevelChanged
-from .audio import alarm, chime, loud, resample
+from .audio import alarm, chime, loud, resample, siren
 from .speakers import Speaker, SpeakerError
 from .tts import Synthesizer
 
 log = logging.getLogger(__name__)
 
 _RATE = 22050
+_SIREN_RATE = 44100  # верхние обертоны сирены на 22050 искажаются
 
 
 def phrase_for(event: Event, rules: SeedsConfig) -> str:
@@ -70,6 +71,8 @@ class _Job:
     speakers: tuple[Speaker, ...]
     times: int
     event_id: str | None
+    camera_id: str = ""
+    siren_s: float = 0  # > 0 — сирена: звучит, пока в мельнице camera_id пусто, но не дольше
 
 
 # (id события или None, канал, успех, ошибка)
@@ -91,6 +94,7 @@ class Announcer:
         self._thread: threading.Thread | None = None
         # гудок: id камеры → когда гудеть снова; держится, пока уровень «empty»
         self._beeps: dict[str, float] = {}
+        self._empty: set[str] = set()  # камеры, где сейчас «empty», — по ним обрывается сирена
         self._beeps_lock = threading.Lock()
         self._stopping = threading.Event()
         self._siren: threading.Thread | None = None
@@ -129,13 +133,19 @@ class Announcer:
         if event.quiet:
             return
         text = phrase_for(event, rules)
-        if not speakers or not text:
+        siren_s = rules.siren_s if event.level == "empty" and not event.test else 0
+        if event.reminder and not rules.say_reminders:
+            siren_s = 0
+        if not speakers or not (text or siren_s):
             return
         if not event.test and not in_hours(rules.voice_hours):  # проверку с кнопки — в любое время
             log.info("Голосовое оповещение «%s» пропущено: вне часов %s", text, rules.voice_hours)
             return
         try:
-            self._queue.put_nowait(_Job(text, tuple(speakers), rules.say_times, event.id))
+            if text:
+                self._queue.put_nowait(_Job(text, tuple(speakers), rules.say_times, event.id))
+            if siren_s:
+                self._queue.put_nowait(_Job("", tuple(speakers), 1, None, event.camera_id, siren_s))
         except queue.Full:
             log.error("Очередь голосовых оповещений переполнена — «%s» пропущено", text)
 
@@ -143,8 +153,10 @@ class Announcer:
         """Пусто (а мельница крутится — иначе уровень «stopped») — гудок сразу и потом каждые beep_every_s."""
         with self._beeps_lock:
             if event.level != "empty":
+                self._empty.discard(event.camera_id)
                 self._beeps.pop(event.camera_id, None)
                 return
+            self._empty.add(event.camera_id)
             if event.reminder or event.camera_id in self._beeps:
                 return
             self._beeps[event.camera_id] = time.monotonic()  # первый — сразу, перед фразой
@@ -173,6 +185,14 @@ class Announcer:
             except queue.Full:
                 log.error("Очередь голосовых оповещений переполнена — гудок пропущен")
 
+    def _siren_over(self, camera_id: str) -> bool:
+        """Пора ли оборвать сирену: досыпали, мельница встала, выключаемся или ждёт фраза другой мельницы."""
+        with self._beeps_lock:
+            if camera_id not in self._empty:
+                return True
+        with self._queue.mutex:
+            return self._stopping.is_set() or any(job is None or job.text for job in self._queue.queue)
+
     def _siren_loop(self) -> None:
         while not self._stopping.wait(1):
             try:
@@ -193,8 +213,13 @@ class Announcer:
 
     def _play(self, job: _Job) -> dict[str, str | None]:
         results: dict[str, str | None] = {}
+        stop = (lambda: self._siren_over(job.camera_id)) if job.siren_s else None
+        if stop is not None and stop():
+            return results  # досыпали, пока звучала фраза
         try:
-            if not job.text:
+            if job.siren_s:
+                audio, audio_rate = siren(_SIREN_RATE, job.siren_s) * self._voice().volume, _SIREN_RATE
+            elif not job.text:
                 audio, audio_rate = loud(alarm(_RATE), 0.95 * self._voice().volume, drive=2.0), _RATE
             else:
                 speech, rate = self._synthesizer().synthesize(job.text)
@@ -207,7 +232,10 @@ class Announcer:
 
         def play(speaker: Speaker) -> None:
             try:
-                speaker.play(audio, audio_rate)
+                if stop is None:
+                    speaker.play(audio, audio_rate)
+                else:
+                    speaker.play(audio, audio_rate, stop)
             except SpeakerError as e:
                 self._report(job, speaker, str(e), results)
             except Exception as e:
@@ -228,6 +256,6 @@ class Announcer:
         if error:
             log.error("Динамик «%s»: %s", speaker.name, error)
         else:
-            log.info("Динамик «%s»: %s", speaker.name, f"сказано «{job.text}»" if job.text else "гудок")
+            log.info("Динамик «%s»: %s", speaker.name, f"сказано «{job.text}»" if job.text else "сирена" if job.siren_s else "гудок")
         if self._on_result and job.event_id:
             self._on_result(job.event_id, f"динамик «{speaker.name}»", error is None, error)

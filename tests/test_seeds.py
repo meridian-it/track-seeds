@@ -11,7 +11,7 @@ from track_seeds.config import SeedSample, SeedsConfig, SeedZone
 from track_seeds.detection import Detection
 from track_seeds.events import SeedsLevelChanged
 from track_seeds.notify.messages import format_event
-from track_seeds.seeds import Reading, ZoneDebounce, ZoneModel, extract, extract_patch, is_grayscale, order_quad
+from track_seeds.seeds import Reading, Score, ZoneDebounce, ZoneModel, extract, extract_patch, is_grayscale, order_quad
 
 W, H = 640, 360
 BOTTOM = [(0.40, 0.70), (0.60, 0.70), (0.60, 0.85), (0.40, 0.85)]
@@ -381,7 +381,7 @@ def test_short_empty_delay_does_not_fire_while_stop_is_being_confirmed(tmp_path)
 
 def test_default_delays_are_short(tmp_path):
     s = SeedsConfig()
-    assert (s.interval_s, s.empty_after_s, s.refill_after_s, s.stopped_after_s) == (0.5, 5, 5, 10)
+    assert (s.interval_s, s.empty_after_s, s.refill_after_s, s.stopped_after_s) == (0.5, 3, 5, 4)
     assert s.ignore_people  # рука рабочего в желобе — не «закончились»
 
 
@@ -555,3 +555,25 @@ def test_restore_ignores_garbage(tmp_path):
     assert a.restore({"ts": 1_000_000, "level": "взорвалась", "zones": {"b": {"state": "covered"}, "d": 5}},
                      1_000_010)
     assert a.level is None and a.status()["zones"][0]["state"] is None  # зона без «drive» — не та зона
+
+
+def test_grain_colour_decides_when_light_changes(tmp_path):
+    """Кадр непохож на эталоны (сменился свет): зерно узнаётся по желтизне относительно стенок желоба."""
+    from types import SimpleNamespace
+
+    a = make_one_class(tmp_path, guards=True)
+    zone = a._seeds[0]
+
+    def read(value: float, novelty: float, yellow: float | None) -> Reading:
+        zone.reading = Reading.UNKNOWN
+        zone.model = SimpleNamespace(ready=True, score=lambda f: Score(value, 0.3, 0.2, novelty))
+        a._yellowness = lambda z, image: yellow
+        return a._read(zone, scene(1.0), False)[0]
+
+    assert read(0.43, 1.3, 0.02) is Reading.UNCOVERED  # мельница 2, 26.12.2026: пусто, но «непохоже на эталоны»
+    assert read(0.43, 1.3, None) is Reading.UNKNOWN  # стенки не заданы — как раньше
+    assert read(0.6, 1.3, 0.02) is Reading.UNKNOWN  # непохожее и на семена, и на пустой желоб
+    assert read(0.6, 1.3, 0.12) is Reading.COVERED
+    assert read(0.44, 0.5, 0.12) is Reading.COVERED  # мельница 1, 05.12.2026: ложные тревоги при полном желобе
+    assert read(0.44, 0.5, 0.08) is Reading.UNCOVERED  # остатки зерна
+    assert read(0.7, 0.5, 0.01) is Reading.UNCOVERED  # серое — не зерно

@@ -116,7 +116,7 @@ class FakeSpeaker:
         self.error = error
         self.played: list[int] = []
 
-    def play(self, samples, rate):
+    def play(self, samples, rate, stop=None):
         if self.error:
             raise SpeakerError(self.error)
         self.played.append(samples.size)
@@ -134,7 +134,7 @@ class FakeSynth:
 def test_announcer_plays_on_all_speakers_and_reports(monkeypatch):
     speakers = {"a": FakeSpeaker("Комната отдыха"), "b": FakeSpeaker("Цех", error="нет связи")}
     synth = FakeSynth()
-    rules = SeedsConfig(say_times=2, beep_every_s=0)
+    rules = SeedsConfig(say_times=2, beep_every_s=0, siren_s=0)
     results = []
     announcer = Announcer(lambda: synth, lambda: VoiceConfig(), lambda cid: (rules, list(speakers.values())),
                           on_result=lambda *r: results.append(r))
@@ -456,7 +456,7 @@ def test_vosk_speaks_and_unloads_when_idle(monkeypatch):
 
 
 def test_beep_repeats_while_empty_and_stops_when_mill_stops():
-    rules = SeedsConfig(beep_every_s=30, say_empty="")
+    rules = SeedsConfig(beep_every_s=30, say_empty="", siren_s=0)
     speaker = FakeSpeaker("Сервер")
     announcer = Announcer(FakeSynth, VoiceConfig, lambda cid: (rules, [speaker]))
 
@@ -478,6 +478,41 @@ def test_beep_repeats_while_empty_and_stops_when_mill_stops():
     announcer.handle(seeds_event("stopped", "empty", quiet=True))
     announcer.beep_due(now + 1000)
     assert beeps() == []  # мельница встала — тихо
+
+
+def test_siren_follows_phrase_and_stops_on_refill():
+    rules = SeedsConfig(siren_s=15)
+    announcer = Announcer(FakeSynth, VoiceConfig, lambda cid: (rules, [FakeSpeaker("Сервер")]))
+    first = seeds_event("empty")
+    announcer.handle(first)
+    jobs = [announcer._queue.get_nowait() for _ in range(3)]
+    assert [(j.text, j.siren_s) for j in jobs] == [("", 0), (rules.say_empty, 0), ("", 15)]  # гудок, фраза, сирена
+    assert not announcer._siren_over(first.camera_id)
+    announcer._queue.put_nowait(_Job("", (), 1, None))
+    assert not announcer._siren_over(first.camera_id)  # гудок в очереди сирену не обрывает
+    announcer._queue.put_nowait(_Job("Другая мельница", (), 1, None))
+    assert announcer._siren_over(first.camera_id)  # а фраза — да
+    while not announcer._queue.empty():
+        announcer._queue.get_nowait()
+    announcer.handle(seeds_event("ok", "empty"))
+    assert announcer._siren_over(first.camera_id)
+    speaker = FakeSpeaker("Сервер")
+    assert announcer._play(_Job("", (speaker,), 1, None, first.camera_id, 15)) == {} and speaker.played == []
+
+
+def test_local_speaker_cuts_sound_when_told_to_stop(monkeypatch):
+    import sys
+
+    from track_seeds.voice.speakers import LocalSpeaker
+    speaker = LocalSpeaker("Сервер")
+    monkeypatch.setattr(speaker, "_unmute", lambda: None)
+    monkeypatch.setattr(speaker, "_command", lambda: [sys.executable, "-c", "import time; time.sleep(20)"])
+    started = time.monotonic()
+    speaker.play(np.zeros(100, np.float32), 22050, lambda: time.monotonic() - started > 0.5)
+    assert 0.5 < time.monotonic() - started < 5
+    monkeypatch.setattr(speaker, "_command", lambda: [sys.executable, "-c", "import sys; sys.exit('нет карты')"])
+    with pytest.raises(SpeakerError):
+        speaker.play(np.zeros(100, np.float32), 22050, lambda: False)
 
 
 def test_beep_sound_plays_without_synthesis():

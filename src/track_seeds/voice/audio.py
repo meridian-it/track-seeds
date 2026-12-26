@@ -103,6 +103,13 @@ def chime(rate: int) -> np.ndarray:
     return np.concatenate(parts + [np.zeros(int(0.25 * rate))]).astype(np.float32)
 
 
+def siren(rate: int, seconds: float) -> np.ndarray:
+    """Сирена после фразы «нет зерна»: тон плавно ходит 800–3000 Гц и обратно за 2 с, почти на пределе громкости."""
+    t = np.arange(int(seconds * rate)) / rate
+    freq = 1900 - 1100 * np.cos(np.pi * t)
+    return (0.98 * np.tanh(4 * np.sin(2 * np.pi * np.cumsum(freq) / rate))).astype(np.float32)
+
+
 def alarm(rate: int) -> np.ndarray:
     """Гудок «нет зерна»: три коротких громких сигнала. С обертонами — слышно и на маленьком динамике."""
     t = np.arange(int(0.4 * rate)) / rate

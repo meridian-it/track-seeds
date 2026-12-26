@@ -90,6 +90,7 @@ export interface SeedsConfig {
   say_times: number;
   /** гудок, пока пусто и мельница крутится: каждые N с; 0 — выкл */
   beep_every_s: number;
+  siren_s: number;
   voice_hours: string;
   [key: string]: unknown;
 }

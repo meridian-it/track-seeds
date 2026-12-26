@@ -15,7 +15,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -26,7 +26,7 @@ from ..config import SeedsConfig, SeedZone
 from ..detection import Detector
 from ..events import Event, SeedsLevelChanged
 from ..seeds import (Features, Reading, Score, ZoneDebounce, ZoneGuard, ZoneModel, changed_share, confidence,
-                     extract, extract_patch, is_grayscale, motion_patch, order_quad, zone_box)
+                     extract, extract_patch, is_grayscale, motion_patch, order_quad, warmth, zone_box)
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,10 @@ _HISTORY_STEP_S = 1.0  # история для графика — не чаще 
 
 # Кадр привода сравнивается с предыдущим, только если тот не старше стольких интервалов проверки
 _MOTION_MAX_GAP = 3
+
+# Насколько зона желтее стенок желоба: зерно — 0.07–0.18, пусто — до 0.05, остатки зерна — до 0.1
+# (603 кадра событий обеих мельниц за 28.11–26.12.2026)
+_GRAIN_YELLOW, _EMPTY_YELLOW, _GRAY = 0.1, 0.05, 0.03
 
 _COLORS = {Reading.COVERED: (0, 190, 0), Reading.UNCOVERED: (0, 0, 230), Reading.UNKNOWN: (0, 200, 230)}
 # привод: движется — синий, стоит — серый
@@ -91,6 +95,7 @@ class _Zone:
     reason: str = "start"  # почему UNKNOWN: start, no_samples, people, covered, dark, novel, border
     score: Score | None = None
     brightness: float | None = None
+    yellow: float | None = None  # насколько зона желтее стенок желоба
     motion: float | None = None  # привод: доля зоны, изменившейся с прошлой проверки
     previous: tuple[float, np.ndarray] | None = None  # привод: прошлый кадр зоны
     guard: ZoneGuard | None = None  # стенки вокруг зоны: «пусто» или загородили
@@ -324,16 +329,36 @@ class SeedsAnalyzer:
         if features.brightness < s.min_brightness:
             return Reading.UNKNOWN, "dark"
         zone.score = score = zone.model.score(features)
-        if score.novelty is not None and score.novelty > s.novelty:
-            return Reading.UNKNOWN, "novel"
-        if score.value >= s.threshold + s.hysteresis / 2:
+        zone.yellow = yellow = None if grayscale else self._yellowness(zone, image)
+        novel = score.novelty is not None and score.novelty > s.novelty
+        gray = yellow is not None and yellow <= _GRAY  # похоже на семена, но совсем не жёлтое — пустой желоб
+        if score.value >= s.threshold + s.hysteresis / 2 and not novel and not gray:
             return Reading.COVERED, ""
+        if yellow is not None:
+            # Свет сменился — кадр непохож на эталоны, но зерно всё равно жёлтое, а пустой желоб серый.
+            # Непохожему кадру цвета мало (крышка, перчатка): туда же должны склоняться и эталоны.
+            if yellow >= _GRAIN_YELLOW and (not novel or score.value >= s.threshold):
+                zone.score = replace(score, value=max(score.value, 0.9))
+                return Reading.COVERED, ""
+            if yellow <= _EMPTY_YELLOW and score.value < s.threshold or gray and not novel:
+                zone.score = replace(score, value=min(score.value, 0.1))
+                return Reading.UNCOVERED, ""
+        if novel:
+            return Reading.UNKNOWN, "novel"
         if score.value <= s.threshold - s.hysteresis / 2:
             return Reading.UNCOVERED, ""
         # у самой границы — держим прежнее показание
         if zone.reading is not Reading.UNKNOWN:
             return zone.reading, ""
         return Reading.UNKNOWN, "border"
+
+    @staticmethod
+    def _yellowness(zone: _Zone, image: np.ndarray) -> float | None:
+        """Насколько зона желтее стенок желоба: по стенкам виден оттенок света и баланс белого камеры."""
+        if zone.guard is None:
+            return None
+        walls = float(np.median([warmth(extract_patch(image, q)) for q in zone.guard.quads]))
+        return warmth(extract_patch(image, zone.config.points)) - walls
 
     def _active(self) -> tuple[list[_Zone], list[_Zone]]:
         ready = [z for z in self._seeds if z.model.ready]
