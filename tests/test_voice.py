@@ -501,9 +501,14 @@ def test_local_speaker_unmutes_card_once(monkeypatch):
     assert [c[0] for c in calls] == ["amixer"] * 5 + ["aplay", "aplay"]
 
 
-def test_wav_stereo_duplicates_mono():
-    with wave.open(io.BytesIO(wav_bytes(np.zeros(10, np.float32), 8000, channels=2))) as w:
-        assert w.getnchannels() == 2 and w.getnframes() == 10
+def test_wav_stereo_is_antiphase():
+    """Оба канала играют в полную громкость, правый — в противофазе: синфазный звук колонки на мельнице гасят."""
+    samples = np.array([0, 0.5, -1, 1], np.float32)
+    with wave.open(io.BytesIO(wav_bytes(samples, 8000, channels=2))) as w:
+        assert w.getnchannels() == 2 and w.getnframes() == 4
+        left, right = np.frombuffer(w.readframes(4), "<i2").reshape(-1, 2).T
+    assert left.tolist() == [0, 16383, -32767, 32767]
+    assert right.tolist() == [-v for v in left.tolist()]
 
 
 def test_loud_raises_quiet_speech_without_clipping():

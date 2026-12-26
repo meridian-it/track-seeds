@@ -30,10 +30,13 @@ def to_pcm16(samples: np.ndarray) -> np.ndarray:
 
 
 def wav_bytes(samples: np.ndarray, rate: int, channels: int = 1) -> bytes:
-    """WAV 16 бит; channels=2 — тот же звук в оба канала (моно через plughw ALSA уходит только в левый)."""
+    """WAV 16 бит; channels=2 — звук в оба канала, правый в противофазе.
+
+    Моно через plughw ALSA уходит только в левый канал, а одинаковый звук в обоих колонки на мельнице почти гасят
+    (похоже, играют разность каналов): на месте 26.12.2026 противофаза звучала громко, синфазный сигнал — еле слышно."""
     pcm = to_pcm16(samples)
-    if channels > 1:
-        pcm = np.repeat(pcm, channels)
+    if channels == 2:
+        pcm = np.column_stack((pcm, -pcm))
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         wav.setnchannels(channels)
