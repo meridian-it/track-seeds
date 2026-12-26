@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Прод-образ для сервера: обе мельницы с зонами и эталонами вшиты в программу.
 
 # 1. Фронтенд: статический экспорт Next.js
@@ -40,7 +41,11 @@ RUN pip install .
 ARG DETECTOR_MODEL=yolox_tiny
 ARG VOICE=vosk-male-1
 ENV VOICES_DIR=/app/voices
-RUN track-seeds --env-file /dev/null download-model ${DETECTOR_MODEL} --voice ${VOICE} \
+# Модели качаются в кэш BuildKit и копируются в образ: при обновлении кода не качаем ~1 ГБ заново
+# (с сервера это бывает больше часа).
+RUN --mount=type=cache,target=/cache/voices \
+    VOICES_DIR=/cache/voices track-seeds --env-file /dev/null download-model ${DETECTOR_MODEL} --voice ${VOICE} \
+    && mkdir -p /app/voices && cp -a /cache/voices/. /app/voices/ \
     && mkdir -p /app/config /app/data \
     && chown -R app:app /app/config /app/data
 
