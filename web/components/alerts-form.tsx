@@ -33,6 +33,13 @@ const BEEP: SegmentOption<string>[] = [
   { value: "120", label: "2 мин" },
 ];
 
+const SIREN: SegmentOption<string>[] = [
+  { value: "0", label: "Выкл" },
+  { value: "10", label: "10 с" },
+  { value: "15", label: "15 с" },
+  { value: "30", label: "30 с" },
+];
+
 const TIMES: SegmentOption<string>[] = [
   { value: "1", label: "1" },
   { value: "2", label: "2" },
@@ -142,6 +149,9 @@ export function AlertsForm({ crusher, meta, onSaved }: { crusher: Crusher; meta:
             </SettingRow>
             <SettingRow label="Гудок, пока нет зерна" hint="Сразу, потом повторяется, пока мельница крутится без зерна">
               <Segmented label="Гудок, пока нет зерна" value={String(settings.beep_every_s)} onChange={(v) => set({ beep_every_s: Number(v) })} options={BEEP} />
+            </SettingRow>
+            <SettingRow label="Сирена после фразы" hint="Звучит, пока не досыпят, но не дольше указанного">
+              <Segmented label="Сирена после фразы" value={String(settings.siren_s)} onChange={(v) => set({ siren_s: Number(v) })} options={SIREN} />
             </SettingRow>
             <SettingRow label="Часы голосовых оповещений" hint="Например 08:00-20:00; пусто — круглосуточно" htmlFor={hoursId}>
               <Input id={hoursId} value={settings.voice_hours} placeholder="круглосуточно" onChange={(e) => set({ voice_hours: e.target.value })} />

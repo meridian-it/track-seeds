@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Protocol
 from urllib.parse import quote
 
@@ -37,8 +38,9 @@ class _StaleNonce(Exception):
 class Speaker(Protocol):
     name: str
 
-    def play(self, samples: np.ndarray, rate: int) -> None:
-        """Проигрывает звук (моно float32) до конца; при ошибке — SpeakerError."""
+    def play(self, samples: np.ndarray, rate: int, stop: Callable[[], bool] | None = None) -> None:
+        """Проигрывает звук (моно float32) до конца; при ошибке — SpeakerError.
+        stop — проверяется на ходу: вернула True — звук обрывается (это не ошибка)."""
         ...
 
 
@@ -105,19 +107,45 @@ class LocalSpeaker:
     def probe(self) -> dict:
         return {"player": " ".join(self._command())}
 
-    def play(self, samples: np.ndarray, rate: int) -> None:
+    def play(self, samples: np.ndarray, rate: int, stop: Callable[[], bool] | None = None) -> None:
         command = self._command()
         self._unmute()
         fd, path = tempfile.mkstemp(suffix=".wav")
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(wav_bytes(samples, rate, channels=2))
+            timeout = samples.size / rate + 15
             with self._lock:
-                result = subprocess.run([*command, path], capture_output=True, timeout=samples.size / rate + 15)
-            if result.returncode:
+                if stop is None:
+                    result = subprocess.run([*command, path], capture_output=True, timeout=timeout)
+                else:
+                    result = self._run_until([*command, path], timeout, stop)
+            if result is not None and result.returncode:
                 raise SpeakerError(f"{command[0]}: {result.stderr.decode(errors='replace').strip() or 'ошибка'}")
         finally:
             os.unlink(path)
+
+
+    @staticmethod
+    def _run_until(command: list[str], timeout: float, stop: Callable[[], bool]) -> subprocess.CompletedProcess | None:
+        """Запустить проигрыватель; stop() вернула True — оборвать звук (None)."""
+        if stop():
+            return None
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+            try:
+                while True:
+                    try:
+                        _, stderr = process.communicate(timeout=0.1)
+                        return subprocess.CompletedProcess(command, process.returncode, b"", stderr)
+                    except subprocess.TimeoutExpired:
+                        if stop():
+                            return None
+                        if time.monotonic() > deadline:
+                            raise
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
 
 def _strip_ns(root: ET.Element) -> ET.Element:
@@ -254,8 +282,11 @@ class HikvisionSpeaker:
         return {"codec": codec, "supported": codec in _CODECS, "enabled": root.findtext("enabled"),
                 "sample_rate": int(float(rate_khz) * 1000) if rate_khz else 8000}
 
-    def play(self, samples: np.ndarray, rate: int) -> None:
+    def play(self, samples: np.ndarray, rate: int, stop: Callable[[], bool] | None = None) -> None:
+        """Длина звука объявляется камере заранее, поэтому stop обрывает его только до начала передачи."""
         with self._lock:
+            if stop is not None and stop():
+                return
             info = self.probe()
             if not info["supported"]:
                 raise SpeakerError(f"в камере выбран аудиокодек {info['codec']}; поставьте G.711ulaw "

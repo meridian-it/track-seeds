@@ -187,7 +187,7 @@ class SeedSample(BaseModel):
 
 class SeedsConfig(BaseModel):
     interval_s: float = Field(0.5, gt=0, title="Проверять раз в, с", json_schema_extra=ADVANCED)
-    empty_after_s: float = Field(5, gt=0, title="«Закончились», если пусто дольше, с",
+    empty_after_s: float = Field(3, gt=0, title="«Закончились», если пусто дольше, с",
                                  description="Защита от ложных тревог: зона должна быть пустой всё это время",
                                  json_schema_extra=UI)
     refill_after_s: float = Field(5, gt=0, title="«Досыпали», если семена видны дольше, с", json_schema_extra=UI)
@@ -221,7 +221,7 @@ class SeedsConfig(BaseModel):
     notify_stopped: bool = Field(True, title="Сообщать, когда мельница остановилась и запустилась",
                                  description="Нужна зона «привод». Сразу после запуска сервера — только в журнал",
                                  json_schema_extra=UI)
-    stopped_after_s: float = Field(10, gt=0, title="«Мельница стоит», если привод неподвижен дольше, с",
+    stopped_after_s: float = Field(4, gt=0, title="«Мельница стоит», если привод неподвижен дольше, с",
                                    description="Нужна зона «привод». Пока мельница стоит, о пустом желобе не "
                                                "сообщается", json_schema_extra=UI)
     running_after_s: float = Field(5, gt=0, title="«Работает», если привод движется дольше, с",
@@ -246,6 +246,7 @@ class SeedsConfig(BaseModel):
     say_times: int = Field(2, ge=1, le=5)
     # гудок на динамиках, пока пусто и мельница крутится (на стоящей — «stopped», гудок замолкает)
     beep_every_s: float = Field(30, ge=0)  # 0 — без гудка
+    siren_s: float = Field(15, ge=0, le=60)  # сирена после фразы «нет зерна», обрывается, когда досыпали; 0 — без неё
     voice_hours: str = ""  # «08:00-20:00»; пусто — всегда
 
     zones: list[SeedZone] = []

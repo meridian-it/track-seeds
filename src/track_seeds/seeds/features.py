@@ -82,6 +82,12 @@ def _chi2(a: np.ndarray, b: np.ndarray) -> float:
     return 0.5 * float(np.sum((a[mask] - b[mask]) ** 2 / total[mask]))
 
 
+def warmth(patch: np.ndarray) -> float:
+    """Насколько фрагмент жёлтый: 0 — серый, у зерна 0.1–0.2. От яркости света почти не зависит."""
+    b, g, r = cv2.GaussianBlur(patch, (5, 5), 0).astype(np.float32).reshape(-1, 3).T
+    return float(np.median((r - b) / (r + g + b + 15)))
+
+
 def distance(a: Features, b: Features) -> float:
     """0 — одинаковые, 1 — ничего общего. Группы, которых нет у одного из фрагментов, пропускаются."""
     total = weight = 0.0
